@@ -271,6 +271,16 @@ ${runTestsXml ? `${runTestsXml}\n` : ""}      </urn:deployOptions>
     </urn:deploy>`;
 }
 
+export function quickDeployBody(validationId) {
+  return `    <urn:deployRecentValidation xmlns:urn="http://soap.sforce.com/2006/04/metadata">
+      <urn:validationId>${escapeXml(validationId)}</urn:validationId>
+    </urn:deployRecentValidation>`;
+}
+
+export function parseQuickDeployId(xml) {
+  return xmlText(String(xml || ""), "result");
+}
+
 export function checkDeployBody(asyncId) {
   return `    <urn:checkDeployStatus xmlns:urn="http://soap.sforce.com/2006/04/metadata">
       <urn:asyncProcessId>${escapeXml(asyncId)}</urn:asyncProcessId>

@@ -13,17 +13,17 @@
 </head>
 <body>
   <h1>OrgFlow privacy policy</h1>
-  <p>Last updated: 21 August 2026</p>
+  <p>Last updated: 29 December 2026</p>
   <p>OrgFlow is a Chrome extension for Salesforce metadata retrieve and deploy. This policy describes data the extension handles on your computer.</p>
   <p>The use of information received from Chrome APIs and from Salesforce or Git hosts you connect will adhere to the Chrome Web Store User Data Policy, including the Limited Use requirements. OrgFlow uses that information only to retrieve, version, and deploy Salesforce metadata you select.</p>
 
   <h2>What OrgFlow stores on this device</h2>
   <ul>
-    <li>Salesforce session identifiers already present as the <code>sid</code> cookie in Chrome, used only to call the Salesforce APIs for orgs you are logged into.</li>
     <li>Org labels, usernames, and instance URLs returned by those APIs, so you can pick From and To.</li>
     <li>Optional GitHub, GitLab, or Azure DevOps personal access tokens, plus the repository you choose.</li>
     <li>Jira-keyed version snapshots, package selections, pipelines, and commit messages you enter.</li>
   </ul>
+  <p>The Salesforce session (the <code>sid</code> cookie already in Chrome) is read each time OrgFlow opens and is kept in memory only, to call the Salesforce APIs for orgs you are logged into. It is not saved. Updating from an older version removes any session it had stored.</p>
   <p>This data stays in Chrome’s local extension storage on this profile. OrgFlow does not operate an OrgFlow server, does not create an OrgFlow account, and does not sell data.</p>
 
   <h2>What OrgFlow sends over the network</h2>

@@ -1,4 +1,4 @@
-# Chrome Web Store submission (OrgFlow 1.11.25)
+# Chrome Web Store submission (OrgFlow 1.12.0)
 
 Paste kit for [Chrome Developer Dashboard](https://chrome.google.com/webstore/devconsole). This environment cannot submit for you. You upload the zip, paste the fields below, and click **Submit for review**.
 
@@ -52,7 +52,7 @@ https://github.com/rajeevketha/repositoryTool/blob/cursor/orgflow-salesforce-dep
 After upload you should see:
 
 - Name: **OrgFlow**
-- Version: **1.11.25**
+- Version: **1.12.0**
 - Manifest V3
 
 If Chrome rejects the zip, the usual cause is uploading the nested Load-unpacked zip. Use the store zip only.
@@ -85,7 +85,7 @@ Sequential Salesforce metadata deploys with Jira versions in this browser, or in
 ```
 OrgFlow helps Salesforce configurators move named metadata from a sandbox to QA, UAT, or production.
 
-Work in order: Start → Package → Retrieve → Confirm. You cannot skip ahead. Log into both orgs in Chrome, detect them, and set From and To in the path bar (org names, not usernames). Package starts with what just changed in the From org; you can browse types when you need them. After you pick members on an object, OrgFlow can add a small set of matching layouts or record types in one tap. Back from Retrieve returns to Package unlocked so you can add members, then retrieve again. On this device, a Jira key and comment are optional. They are required only when you choose a release repo. After retrieve you can compare this package (left) with a saved snapshot (right) on the same screen, download the zip, and check whether members already exist in the To org. Confirm shows what will go to the To org. If Apex is in the package, running tests is optional and does not add test classes to the package; coverage appears after Validate or Deploy when tests ran. Validate in To org is a dry run; Deploy sends it; the result stays on that screen.
+Work in order: Start → Package → Retrieve → Confirm. You cannot skip ahead. Log into both orgs in Chrome, detect them, and set From and To in the path bar (org names, not usernames). Package starts with what just changed in the From org; you can browse types when you need them. After you pick members on an object, OrgFlow can add a small set of matching layouts or record types in one tap. Back from Retrieve returns to Package unlocked so you can add members, then retrieve again. On this device, a Jira key and comment are optional. They are required only when you choose a release repo. After retrieve you can compare this package (left) with a saved snapshot (right) on the same screen, download the zip, and check whether members already exist in the To org. Confirm shows what will go to the To org. If Apex is in the package, running tests is optional and does not add test classes to the package; coverage appears after Validate or Deploy when tests ran. You can compare the package with the To org file by file and download a backup of what will be overwritten. Validate in To org is a dry run; Deploy sends it, after you type the org name if it is production; Quick deploy sends a package that was just validated with tests; the result stays on that screen.
 
 Versioning is always on. Keep snapshots on this device (Jira optional; blank keys save as CHANGE-YYYYMMDD-N), or share them in GitHub, GitLab, or Azure DevOps so teammates can reuse the same package. A Jira key (PROJ-123) and comment are required only for the repo path.
 
@@ -162,7 +162,7 @@ Chrome asks which types of user data the item **handles** (including data stored
 | Personally identifiable information | **Yes** | Salesforce username and org name from session APIs; optional Git display name |
 | Health information | No | |
 | Financial and payment information | No | |
-| Authentication information | **Yes** | Salesforce `sid` cookie already in Chrome; optional Git personal access token pasted by the user, stored locally |
+| Authentication information | **Yes** | Salesforce `sid` cookie already in Chrome, read when OrgFlow opens and never saved; optional Git personal access token pasted by the user, stored locally |
 | Personal communications | No | |
 | Location | No | |
 | Web history | No | OrgFlow does not log browsing. It only reads Salesforce `sid` cookies to talk to orgs the user is already logged into |
