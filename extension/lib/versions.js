@@ -17,6 +17,11 @@ export function isJiraKey(value) {
   return JIRA_PATTERN.test(normalizeJiraKey(value));
 }
 
+/** Ids OrgFlow makes up when no ticket was typed, such as CHANGE-20260818-1. */
+export function isChangeId(value) {
+  return CHANGE_PATTERN.test(String(value || "").trim());
+}
+
 /** Live hint under the Jira field — accepts PROJ-123, proj 123, or PROJ123. */
 export function jiraFieldHint(raw) {
   const typed = String(raw || "").trim();
@@ -24,6 +29,7 @@ export function jiraFieldHint(raw) {
     return { state: "empty", key: "", text: "Use the ticket id, like PROJ-123." };
   }
   const key = normalizeJiraKey(typed);
+  if (isChangeId(key)) return { state: "ok", key, text: `Saved on this device as ${key}` };
   if (JIRA_PATTERN.test(key)) {
     return {
       state: "ok",
@@ -201,7 +207,7 @@ export function snapshotDetailsItems({ jiraKey, comment, gitEnabled } = {}) {
     }
     return items;
   }
-  if (typedJira && !isJiraKey(jiraKey)) {
+  if (typedJira && !isJiraKey(jiraKey) && !isChangeId(jiraKey)) {
     items.push({
       kind: "error",
       kicker: "Jira key",

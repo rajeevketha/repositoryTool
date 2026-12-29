@@ -8,6 +8,8 @@ export function orgKind(org) {
 }
 
 export function productionPhrase(org) {
+  // Two orgs with the same name: typing it would not prove which one is meant.
+  if (org?.sharedName && org.domain) return org.domain;
   return String(org?.name || org?.label || "").trim();
 }
 

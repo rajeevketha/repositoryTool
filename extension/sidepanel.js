@@ -8,6 +8,7 @@ import {
   parseVersionStore,
   emptyVersionStore,
   findVersion,
+  isChangeId,
   sortVersions,
   versionsFilePath,
   isJiraKey,
@@ -64,6 +65,7 @@ import { decodeUtf8Base64, withEditedText, isEditablePath } from "./lib/files.js
 import {
   buildPackageXmlFromTypes,
   assertPackageXml,
+  parsePackageXml,
   memberCount,
   packageSummary,
   toggleMember,
@@ -550,7 +552,7 @@ function updateActionState() {
   const callout = $("deploy-reason");
   if (callout) {
     const blocking = reason && (reason.includes("target") || reason.includes("same org") || reason.includes("Detect"));
-    callout.textContent = reason || `Ready to deploy ${selectedOrg("source-org")?.label} → ${selectedOrg("target-org")?.label}.`;
+    callout.textContent = reason || `Ready to deploy ${isZipFlow() ? state.zipName || "this zip" : selectedOrg("source-org")?.label} → ${selectedOrg("target-org")?.label}.`;
     callout.className = `callout ${reason ? "warn" : "ok"}`;
     callout.classList.toggle("hidden", !reason);
   }
@@ -1433,6 +1435,7 @@ async function resetWorkingPackage({ clearTicket = false } = {}) {
   if ($("outcome-title")) $("outcome-title").textContent = "Result";
   if ($("outcome-body")) $("outcome-body").innerHTML = `<p class="muted">No result yet.</p>`;
   $("outcome-head")?.classList.remove("ok", "err", "wait");
+  clearDeployResult();
   applyRetrieveLockUi();
   renderPackageUi();
   renderTypePicker();
@@ -1723,6 +1726,18 @@ function showOutcome(result) {
     $("deploy-result-body").innerHTML = onDeploy
       ? html
       : `<p class="muted">The deploy result will show here after you send the package.</p>`;
+  }
+}
+
+function clearDeployResult() {
+  if ($("deploy-result-title")) $("deploy-result-title").textContent = "Deploy result";
+  if ($("deploy-result-badge")) $("deploy-result-badge").textContent = "—";
+  $("deploy-result-head")?.classList.remove("ok", "err", "wait");
+  if ($("deploy-result-sub")) {
+    $("deploy-result-sub").textContent = "Nothing sent yet. Confirm the org names and component list, then Deploy.";
+  }
+  if ($("deploy-result-body")) {
+    $("deploy-result-body").innerHTML = `<p class="muted">The deploy result will show here after you send the package.</p>`;
   }
 }
 
@@ -3614,6 +3629,12 @@ async function setSpecifiedTest(name, selected) {
   if (state.specifiedTests.length && $("test-level")) $("test-level").value = "RunSpecifiedTests";
   if (!state.specifiedTests.length && $("test-level")) $("test-level").value = "NoTestRun";
   await persistShipOptions();
+  // The "Already in To?" advice depends on whether tests are picked.
+  if (state.preflight.report) {
+    state.preflight.report = rebuildPreflightReport();
+    state.preflight.key = preflightCacheKey();
+    renderToOrgPreflight();
+  }
   renderTestRunner();
   renderInspector();
 }
@@ -3663,7 +3684,7 @@ function resolveTicket(store) {
     });
   }
   const typed = jiraKeyValue();
-  const ticket = isJiraKey(typed) ? typed.toUpperCase() : mintChangeId(store?.versions || []);
+  const ticket = isJiraKey(typed) || isChangeId(typed) ? typed.toUpperCase() : mintChangeId(store?.versions || []);
   return { ticket, comment: gitCommitMessage() };
 }
 
@@ -3745,7 +3766,7 @@ function canDownloadPackageZip() {
 
 function packageZipFilename() {
   if (isZipFlow() && state.zipName) return state.zipName.replace(/\.zip$/i, "") + ".zip";
-  const key = isJiraKey(jiraKeyValue()) ? jiraKeyValue() : "";
+  const key = isJiraKey(jiraKeyValue()) || isChangeId(jiraKeyValue()) ? jiraKeyValue() : "";
   return `${key || "orgflow-package"}.zip`;
 }
 
@@ -4295,7 +4316,8 @@ async function recordSuccessfulDeploy(target, result, options, existingVersion) 
     await saveLocalVersionStore(store);
   }
   state.versions = store;
-  state.lastSaved = { id: updated.id, fingerprint: stagedFilesFingerprint() };
+  // "Deploy this version" sends saved files, not the package on screen, so it must not claim that package.
+  if (!existingVersion) state.lastSaved = { id: updated.id, fingerprint: stagedFilesFingerprint() };
   renderVersions();
   return updated;
 }
@@ -4373,6 +4395,46 @@ async function saveVersion(options = {}) {
   return record;
 }
 
+/** Puts the version's own ticket and comment in the form. Its id (PROJ-1-v2) is not a ticket. */
+function showVersionTicket(version) {
+  if ($("jira")) $("jira").value = version.jira || "";
+  if ($("comment") && version.comment) $("comment").value = version.comment;
+}
+
+/** "Use on Deploy": the saved files become the package, so Deploy sends exactly this version. */
+async function useVersion(id) {
+  const source = selectedOrg("source-org");
+  if (!source) throw localError("Select a source org in the path bar (From) first.");
+  await loadVersionStore();
+  const version = findVersion(state.versions.versions, id);
+  if (!version) throw new Error(`No saved version found for "${id}".`);
+  const files = await loadVersionFiles(version.id);
+  const manifest = files.find((f) => f.path.toLowerCase() === "package.xml");
+  const listed = manifest ? parsePackageXml(decodeUtf8Base64(manifest.base64)).types : [];
+  const types = listed.length ? listed : normalizePackageTypes(version.components);
+  if (!types.length) throw new Error(`${version.id} has no package.xml, so OrgFlow can't tell what it contains.`);
+  await resetWorkingPackage({ clearTicket: true });
+  setDeployFlow("org");
+  state.packageTypes = types;
+  state.typeChosen = true;
+  state.activeType = types[0].name;
+  state.stagedFiles = files.map((f) => ({ ...f }));
+  state.retrieveOk = true;
+  state.selectionFrozen = true;
+  state.retrieveSnapshot = { sourceKey: orgKey(source), fingerprint: packageFingerprint(), fileCount: files.length };
+  state.lastSaved = { id: version.id, fingerprint: stagedFilesFingerprint() };
+  showVersionTicket(version);
+  if ($("package-xml")) $("package-xml").value = currentXml();
+  await persistPackage();
+  renderPackageUi();
+  renderFileList();
+  applyRetrieveLockUi();
+  goStep(stepIndexById("deploy"), { force: true });
+  updateActionState();
+  log(`Loaded ${version.id} (${files.length} files). Deploy sends these saved files, not what is in the From org now.`);
+  setStatus(`${version.id} is loaded. Check it, then deploy.`, "ok");
+}
+
 async function deployVersion(explicitId) {
   const target = selectedOrg("target-org");
   if (!target) throw new Error("Select a target org. Log into it in Chrome first.");
@@ -4382,9 +4444,9 @@ async function deployVersion(explicitId) {
   if (!wanted) throw new Error("Enter a Jira ticket or version id (for example PROJ-123 or PROJ-123-v2).");
   const version = findVersion(state.versions.versions, wanted);
   if (!version) throw new Error(`No saved version found for "${wanted}". Save it from the source org first.`);
-  if (useGitEnabled() && version.storage !== "local") {
-    requireGitShipReady("deploy");
-  }
+  showVersionTicket(version);
+  // Anything that would stop the history from being written has to stop the deploy, not follow it.
+  requireGitShipReady("deploy");
 
   let files = [];
   if (version.storage === "local" || !useGitEnabled()) {
@@ -4436,7 +4498,9 @@ async function deployVersion(explicitId) {
     if (useGitEnabled()) {
       showOutcome({ ...result, operation: "deploy", gitRecord: { ok: false, error: gitErr.message || String(gitErr) } });
     }
-    throw gitErr;
+    log(`Salesforce accepted ${version.id}, but its history could not be updated: ${gitErr.message || gitErr}`, "error");
+    setStatus(`Deployed ${version.id} → ${target.label}. Do not deploy it again: only the history entry is missing.`, "error");
+    return version;
   }
 }
 
@@ -4871,8 +4935,7 @@ $("version-list").addEventListener("click", (event) => {
     $("version-revert-card")?.scrollIntoView({ block: "nearest" });
   }
   if (useId) {
-    $("jira").value = useId;
-    goStep(stepIndexById("deploy"), { force: true });
+    run(() => useVersion(useId));
   }
   if (deployId) {
     if (useGitEnabled() && !gitCommitMessage()) {
@@ -4880,7 +4943,6 @@ $("version-list").addEventListener("click", (event) => {
       $("comment")?.focus();
       return;
     }
-    $("jira").value = deployId;
     goStep(stepIndexById("deploy"), { force: true });
     run(() => deployVersion(deployId));
   }

@@ -91,3 +91,20 @@ describe("stored settings", () => {
     assert.equal(merged.useGit, true);
   });
 });
+
+it("orgs with the same name show and ask for their domain", async () => {
+  const { distinguishOrgs } = await import("../extension/lib/salesforce.js");
+  const mk = (name, host) => ({ name, label: `${name} (prod)`, isSandbox: false, instanceUrl: `https://${host}.develop.my.salesforce.com` });
+  const [a, b, c] = distinguishOrgs([mk("Personal", "orgfarm-1-dev-ed"), mk("Personal", "orgfarm-2-dev-ed"), mk("Acme", "acme")]);
+  assert.equal(a.label, "Personal · orgfarm-1-dev-ed (prod)");
+  assert.equal(c.label, "Acme (prod)");
+  assert.equal(productionPhraseMatches(b, "Personal"), false);
+  assert.equal(productionPhraseMatches(b, "orgfarm-2-dev-ed"), true);
+});
+
+it("an id OrgFlow made up is fine on this device, but not for the release repo", async () => {
+  const { snapshotDetailsItems } = await import("../extension/lib/versions.js");
+  assert.deepEqual(snapshotDetailsItems({ jiraKey: "CHANGE-20261229-1" }), []);
+  assert.equal(snapshotDetailsItems({ jiraKey: "PROJ-1-V2" }).length, 1);
+  assert.equal(snapshotDetailsItems({ jiraKey: "CHANGE-20261229-1", comment: "x", gitEnabled: true }).length, 1);
+});
