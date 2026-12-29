@@ -257,6 +257,28 @@
                 <button type="button" id="btn-preflight" class="ghost-text">Check To org again</button>
               </div>
             </article>
+            <article class="card" id="target-compare-card">
+              <p class="suggestion-kicker">Before you send</p>
+              <div class="title">What will change in To</div>
+              <p class="hint">Reads the same members from the To org and shows each file before and after. Nothing is sent.</p>
+              <div class="row-actions">
+                <button type="button" id="btn-target-compare" class="secondary" data-busy data-needs="target,package,retrieve">Compare with To org</button>
+                <button type="button" id="btn-target-backup" class="ghost-text hidden" data-busy data-needs="target">Download To org backup</button>
+              </div>
+              <p id="target-compare-summary" class="muted" role="status"></p>
+              <p id="target-backup-hint" class="hint hidden">To undo a deploy, send the backup zip with Start → From a zip. It restores what was overwritten. It does not delete members that were new.</p>
+              <div id="target-compare-files" class="file-list compare-files"></div>
+              <div id="target-compare-split" class="diff-split hidden">
+                <div class="diff-col">
+                  <div class="diff-col-head" id="target-diff-left-head">To org now</div>
+                  <pre class="diff-pane diff-side" id="target-diff-left"></pre>
+                </div>
+                <div class="diff-col">
+                  <div class="diff-col-head" id="target-diff-right-head">After this deploy</div>
+                  <pre class="diff-pane diff-side" id="target-diff-right"></pre>
+                </div>
+              </div>
+            </article>
             <article id="apex-tests-card" class="card hidden">
               <p class="suggestion-kicker">Optional</p>
               <div class="title">Run Apex tests <span id="test-count" class="badge">0</span></div>
@@ -313,6 +335,7 @@
             <div class="actions deploy-actions">
               <button id="btn-validate-selected" class="secondary" data-busy data-needs="source,target,package,distinct,retrieve">Validate in To org</button>
               <button id="btn-deploy-selected" class="accent" data-busy data-needs="source,target,package,distinct,retrieve">Deploy</button>
+              <button type="button" id="btn-quick-deploy" class="secondary hidden" data-busy data-needs="target,package,distinct,retrieve" title="Sends the package Salesforce just validated without running the Apex tests again">Quick deploy (tests already passed)</button>
               <button type="button" id="btn-download-zip-confirm" class="ghost-text">Download zip</button>
               <p id="deploy-btn-hint" class="btn-state" data-state="off">Not ready yet</p>
             </div>
@@ -645,6 +668,22 @@
       <p class="wizard-hint" id="wizard-hint">Set From and To, then Next.</p>
       <button type="button" id="btn-next" class="primary">Next</button>
     </footer>
+
+    <dialog id="prod-confirm" class="prod-confirm" aria-labelledby="prod-confirm-title">
+      <form method="dialog">
+        <p class="prod-confirm-kicker">Production</p>
+        <h2 id="prod-confirm-title"><span id="prod-confirm-what">Deploy to</span> <span id="prod-confirm-name"></span>?</h2>
+        <p id="prod-confirm-user" class="muted"></p>
+        <ul id="prod-confirm-notes" class="prod-confirm-notes"></ul>
+        <label>Type the org name to continue
+          <input id="prod-confirm-input" type="text" autocomplete="off" spellcheck="false" />
+        </label>
+        <div class="row-actions">
+          <button id="prod-confirm-go" class="prod-confirm-go" value="go" disabled>Deploy to production</button>
+          <button type="submit" class="secondary" value="cancel" formnovalidate>Cancel</button>
+        </div>
+      </form>
+    </dialog>
 
     <script src="lib/jszip.min.js"></script>
     <script type="module" src="sidepanel.js"></script>

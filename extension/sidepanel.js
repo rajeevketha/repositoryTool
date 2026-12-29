@@ -1,4 +1,4 @@
-import { loadSettings, saveSettings, isGitConfigured, repoLabel, savePipelineCache, loadPipelineCache } from "./lib/storage.js";
+import { loadSettings, saveSettings, purgeStoredSessions, isGitConfigured, repoLabel, savePipelineCache, loadPipelineCache } from "./lib/storage.js";
 import { catalogGroupsFromTypes, memberHint, fallbackTypeRecords, mergeDescribedTypes, withStandardObjectMembers, objectFilterOptions, memberObjectKey, OBJECT_FILTER_TYPES, isStandardObject, COMMON_CONFIG_TYPES } from "./lib/metadataTypes.js";
 import {
   nextIncrement,
@@ -8,6 +8,7 @@ import {
   parseVersionStore,
   emptyVersionStore,
   findVersion,
+  isChangeId,
   sortVersions,
   versionsFilePath,
   isJiraKey,
@@ -59,11 +60,12 @@ import {
   newestApiVersion,
   normalizeApiVersion
 } from "./lib/apiVersion.js";
-import { retrieveMetadata, deployMetadata, unzipToFiles, zipFromFiles, listMetadataType, describeOrgMetadata, existingMembersInOrg } from "./lib/metadata.js";
+import { retrieveMetadata, deployMetadata, quickDeployMetadata, unzipToFiles, zipFromFiles, listMetadataType, describeOrgMetadata, existingMembersInOrg } from "./lib/metadata.js";
 import { decodeUtf8Base64, withEditedText, isEditablePath } from "./lib/files.js";
 import {
   buildPackageXmlFromTypes,
   assertPackageXml,
+  parsePackageXml,
   memberCount,
   packageSummary,
   toggleMember,
@@ -92,6 +94,8 @@ import {
   buildPreflightReport,
   existingNameSet
 } from "./lib/preflight.js";
+import { orgKind, productionPhrase, productionPhraseMatches, canQuickDeploy } from "./lib/deployGuard.js";
+import { compareWithTarget, targetCompareSummary, backupPackageTypes, sameFiles } from "./lib/targetCompare.js";
 import { validateZipPackage } from "./lib/zipPackage.js";
 import {
   RECENT_HINT_TYPES,
@@ -177,7 +181,8 @@ const state = {
   zipName: "",
   zipReport: null,
   apiVersionRows: METADATA_API_VERSIONS,
-  preflight: { key: "", running: false, error: "", report: null, existingByType: {}, listedTypes: [] }
+  preflight: { key: "", running: false, error: "", report: null, existingByType: {}, listedTypes: [] },
+  targetCompare: null
 };
 
 function isZipFlow() {
@@ -242,13 +247,6 @@ function selectedOrg(selectId) {
   const value = el.value;
   if (!value) return null;
   return state.orgs.find((o) => orgKey(o) === value) || null;
-}
-
-function orgKind(org) {
-  if (!org) return "";
-  if (/sandbox/i.test(org.label) || /\.sandbox\./i.test(org.instanceUrl || "")) return "Sandbox";
-  if (/scratch/i.test(org.instanceUrl || "")) return "Scratch";
-  return "Production";
 }
 
 function packageFingerprint() {
@@ -353,6 +351,7 @@ function lastValidateMatches() {
       && target
       && state.lastValidate.targetKey === orgKey(target)
       && state.lastValidate.fingerprint === packageFingerprint()
+      && sameFiles(state.lastValidate.files, state.stagedFiles)
       && hasFreshRetrieve()
   );
 }
@@ -448,6 +447,12 @@ function updateActionState() {
       if (shipping || doneOk) validateBtn.disabled = true;
       else if (shipItems.length) validateBtn.disabled = true;
       else validateBtn.disabled = false;
+      const quickBtn = $("btn-quick-deploy");
+      if (quickBtn) {
+        const quickReady = validated && !doneOk && canQuickDeploy(state.lastValidate);
+        quickBtn.classList.toggle("hidden", !quickReady);
+        quickBtn.disabled = !quickReady || shipping || shipItems.length > 0;
+      }
       validateBtn.textContent = shipping && state.shipKind === "validate" ? "Validating…" : validated ? "Validated" : "Validate in To org";
     }
   }
@@ -547,7 +552,7 @@ function updateActionState() {
   const callout = $("deploy-reason");
   if (callout) {
     const blocking = reason && (reason.includes("target") || reason.includes("same org") || reason.includes("Detect"));
-    callout.textContent = reason || `Ready to deploy ${selectedOrg("source-org")?.label} → ${selectedOrg("target-org")?.label}.`;
+    callout.textContent = reason || `Ready to deploy ${isZipFlow() ? state.zipName || "this zip" : selectedOrg("source-org")?.label} → ${selectedOrg("target-org")?.label}.`;
     callout.className = `callout ${reason ? "warn" : "ok"}`;
     callout.classList.toggle("hidden", !reason);
   }
@@ -1430,6 +1435,7 @@ async function resetWorkingPackage({ clearTicket = false } = {}) {
   if ($("outcome-title")) $("outcome-title").textContent = "Result";
   if ($("outcome-body")) $("outcome-body").innerHTML = `<p class="muted">No result yet.</p>`;
   $("outcome-head")?.classList.remove("ok", "err", "wait");
+  clearDeployResult();
   applyRetrieveLockUi();
   renderPackageUi();
   renderTypePicker();
@@ -1723,6 +1729,18 @@ function showOutcome(result) {
   }
 }
 
+function clearDeployResult() {
+  if ($("deploy-result-title")) $("deploy-result-title").textContent = "Deploy result";
+  if ($("deploy-result-badge")) $("deploy-result-badge").textContent = "—";
+  $("deploy-result-head")?.classList.remove("ok", "err", "wait");
+  if ($("deploy-result-sub")) {
+    $("deploy-result-sub").textContent = "Nothing sent yet. Confirm the org names and component list, then Deploy.";
+  }
+  if ($("deploy-result-body")) {
+    $("deploy-result-body").innerHTML = `<p class="muted">The deploy result will show here after you send the package.</p>`;
+  }
+}
+
 function renderDeployManifest() {
   const el = $("deploy-manifest");
   const countEl = $("package-count-deploy");
@@ -1767,6 +1785,7 @@ function renderDeployManifest() {
         : localStoreLabel());
   }
   renderToOrgPreflight();
+  renderTargetCompare();
   if (!el) return;
   const columns = categoryColumns(state.packageTypes);
   if (!count) {
@@ -2834,7 +2853,9 @@ function renderSplitDiff({
   path,
   row,
   leftLabel,
-  rightLabel
+  rightLabel,
+  leftMissing = "Not in this retrieve",
+  rightMissing = "Not in the saved snapshot"
 }) {
   const split = $(splitId);
   const leftEl = $(leftId);
@@ -2852,12 +2873,12 @@ function renderSplitDiff({
   }
   if (row.status === "onlyLeft") {
     leftEl.innerHTML = (leftText || "").split("\n").map((line) => splitLineHtml(line, "del")).join("");
-    rightEl.innerHTML = splitLineHtml("Not in the saved snapshot", "meta");
+    rightEl.innerHTML = splitLineHtml(rightMissing, "meta");
     bindSplitScroll(leftEl, rightEl);
     return;
   }
   if (row.status === "onlyRight") {
-    leftEl.innerHTML = splitLineHtml("Not in this retrieve", "meta");
+    leftEl.innerHTML = splitLineHtml(leftMissing, "meta");
     rightEl.innerHTML = (rightText || "").split("\n").map((line) => splitLineHtml(line, "add")).join("");
     bindSplitScroll(leftEl, rightEl);
     return;
@@ -3167,11 +3188,10 @@ async function refreshOrgs() {
   log("Detecting Salesforce orgs from browser cookies…");
   const discovered = await discoverOrgsFromCookies();
   const byId = new Map();
-  for (const org of [...(state.settings.savedOrgs || []), ...discovered]) {
-    byId.set(orgKey(org), org);
-  }
+  for (const org of discovered) byId.set(orgKey(org), org);
+  // Session ids live in this page's memory only. Each open reads them from Chrome's cookies again.
   state.orgs = [...byId.values()];
-  await saveSettings({ savedOrgs: state.orgs.map(({ sid, ...rest }) => ({ ...rest, sid })) });
+  await purgeStoredSessions();
   fillOrgSelects();
   renderOrgCards();
   await refreshApiVersionsFromOrgs();
@@ -3609,6 +3629,12 @@ async function setSpecifiedTest(name, selected) {
   if (state.specifiedTests.length && $("test-level")) $("test-level").value = "RunSpecifiedTests";
   if (!state.specifiedTests.length && $("test-level")) $("test-level").value = "NoTestRun";
   await persistShipOptions();
+  // The "Already in To?" advice depends on whether tests are picked.
+  if (state.preflight.report) {
+    state.preflight.report = rebuildPreflightReport();
+    state.preflight.key = preflightCacheKey();
+    renderToOrgPreflight();
+  }
   renderTestRunner();
   renderInspector();
 }
@@ -3658,7 +3684,7 @@ function resolveTicket(store) {
     });
   }
   const typed = jiraKeyValue();
-  const ticket = isJiraKey(typed) ? typed.toUpperCase() : mintChangeId(store?.versions || []);
+  const ticket = isJiraKey(typed) || isChangeId(typed) ? typed.toUpperCase() : mintChangeId(store?.versions || []);
   return { ticket, comment: gitCommitMessage() };
 }
 
@@ -3740,7 +3766,7 @@ function canDownloadPackageZip() {
 
 function packageZipFilename() {
   if (isZipFlow() && state.zipName) return state.zipName.replace(/\.zip$/i, "") + ".zip";
-  const key = isJiraKey(jiraKeyValue()) ? jiraKeyValue() : "";
+  const key = isJiraKey(jiraKeyValue()) || isChangeId(jiraKeyValue()) ? jiraKeyValue() : "";
   return `${key || "orgflow-package"}.zip`;
 }
 
@@ -4029,7 +4055,129 @@ function gitSnapshotRecord(version, files) {
   };
 }
 
-async function deploySelected({ checkOnly = false } = {}) {
+/** Resolves true for a sandbox, or once the person has typed the production org's name. */
+function confirmProduction(target, what) {
+  if (orgKind(target) !== "Production") return Promise.resolve(true);
+  const dialog = $("prod-confirm");
+  const input = $("prod-confirm-input");
+  const go = $("prod-confirm-go");
+  const phrase = productionPhrase(target);
+  $("prod-confirm-what").textContent = what;
+  $("prod-confirm-name").textContent = phrase;
+  $("prod-confirm-user").textContent = [target.username, target.instanceUrl].filter(Boolean).join(" · ");
+  const notes = [];
+  if (!currentTargetCompare()?.files) notes.push("You have not compared this package with the To org, so there is no backup of what it will overwrite.");
+  if (!lastValidateMatches()) notes.push("This package has not been validated in this org.");
+  $("prod-confirm-notes").innerHTML = notes.map((note) => `<li>${escapeHtml(note)}</li>`).join("");
+  if ($("deploy-btn-hint")) $("deploy-btn-hint").textContent = "Waiting for you to confirm. Nothing has been sent.";
+  input.value = "";
+  go.disabled = true;
+  input.oninput = () => { go.disabled = !productionPhraseMatches(target, input.value); };
+  return new Promise((resolve) => {
+    dialog.returnValue = "";
+    dialog.onclose = () => resolve(dialog.returnValue === "go" && productionPhraseMatches(target, input.value));
+    dialog.showModal();
+    input.focus();
+  });
+}
+
+function targetCompareKey() {
+  return `${orgKey(selectedOrg("target-org"))}|${packageFingerprint()}|${apiVersion()}`;
+}
+
+/** The comparison on screen, or null once To, the members, or the files have changed since. */
+function currentTargetCompare() {
+  const compare = state.targetCompare;
+  if (!compare || compare.key !== targetCompareKey() || !sameFiles(compare.moving, state.stagedFiles)) return null;
+  return compare;
+}
+
+function renderTargetCompare() {
+  const list = $("target-compare-files");
+  if (!list) return;
+  const compare = currentTargetCompare();
+  const target = selectedOrg("target-org");
+  const existing = (compare?.files || []).filter((f) => f.path.toLowerCase() !== "package.xml");
+  $("btn-target-backup")?.classList.toggle("hidden", !existing.length);
+  $("target-backup-hint")?.classList.toggle("hidden", !existing.length);
+  if (!compare) {
+    $("target-compare-summary").textContent = "";
+    $("target-compare-split")?.classList.add("hidden");
+    list.innerHTML = "";
+    return;
+  }
+  $("target-compare-summary").textContent = targetCompareSummary(compare.counts);
+  const rows = compare.rows.filter((row) => row.status === "changed" || row.status === "onlyLeft");
+  list.innerHTML = rows.length
+    ? rows.map((row) => `<button type="button" class="compare-row ${row.path === compare.active ? "active" : ""}" data-target-file="${escapeHtml(row.path)}">
+        <span class="badge ${row.status === "changed" ? "changed" : "onlyRight"}">${row.status === "changed" ? "changes" : "new"}</span>
+        <span>${escapeHtml(row.path)}</span>
+      </button>`).join("")
+    : `<div class="empty">Nothing to change. ${escapeHtml(target?.label || "To")} already matches this package.</div>`;
+  const row = rows.find((item) => item.path === compare.active);
+  if (!row) {
+    $("target-compare-split")?.classList.add("hidden");
+    return;
+  }
+  // To is on the left so red reads as "goes away" and green as "arrives".
+  renderSplitDiff({
+    splitId: "target-compare-split",
+    leftId: "target-diff-left",
+    rightId: "target-diff-right",
+    leftHeadId: "target-diff-left-head",
+    rightHeadId: "target-diff-right-head",
+    path: row.path,
+    row: { path: row.path, left: row.right, right: row.left, status: row.status === "onlyLeft" ? "onlyRight" : row.status },
+    leftLabel: `${target?.label || "To org"} now`,
+    rightLabel: "After this deploy",
+    leftMissing: "Not in the To org yet"
+  });
+}
+
+async function runTargetCompare() {
+  const target = selectedOrg("target-org");
+  if (!target) throw localError("Select a target org in the path bar (To).");
+  if (!hasFreshRetrieve()) throw localError(retrieveBlockReason());
+  const moving = state.stagedFiles;
+  const key = targetCompareKey();
+  $("target-compare-summary").textContent = `Reading these members from ${target.label}…`;
+  try {
+    const zipBase64 = await retrieveMetadata({
+      instanceUrl: target.instanceUrl,
+      sid: target.sid,
+      packageTypes: await ensurePackage(),
+      apiVersion: apiVersion(),
+      onProgress: (m) => log(m)
+    });
+    const files = await unzipToFiles(zipBase64);
+    const { rows, counts } = compareWithTarget(moving, files);
+    const first = rows.find((row) => row.status === "changed") || rows.find((row) => row.status === "onlyLeft");
+    state.targetCompare = { key, moving, files, rows, counts, active: first?.path || "", types: normalizePackageTypes(state.packageTypes) };
+    renderTargetCompare();
+    log(`Compared with ${target.label}: ${targetCompareSummary(counts)}.`);
+    setStatus(`Compared with ${target.label}`, "ok");
+  } catch (err) {
+    renderTargetCompare();
+    $("target-compare-summary").textContent = `Could not read ${target.label}: ${err.message || err}`;
+    log(`Compare with ${target.label} failed: ${err.message || err}`, "error");
+  }
+}
+
+async function downloadTargetBackup() {
+  const compare = currentTargetCompare();
+  const target = selectedOrg("target-org");
+  if (!compare?.files) throw localError("Compare with the To org first, then download the backup.");
+  const files = compare.files.filter((f) => f.path.toLowerCase() !== "package.xml");
+  const xml = buildPackageXmlFromTypes(backupPackageTypes(compare.types, files), apiVersion());
+  files.push({ path: "package.xml", base64: encodeUtf8Base64(xml) });
+  const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
+  const name = `backup-${String(target?.name || "to-org").replace(/[^A-Za-z0-9]+/g, "-")}-${stamp}.zip`;
+  downloadBase64Zip(await zipFromFiles(files), name);
+  log(`Downloaded ${name}. To undo this deploy, use Start → From a zip with that file.`);
+  setStatus(`Downloaded ${name}`, "ok");
+}
+
+async function deploySelected({ checkOnly = false, quick = false } = {}) {
   const target = selectedOrg("target-org");
   if (!target) throw new Error("Select a target org. Log into it in Chrome first.");
   if (!state.retrieveOk || !hasFreshRetrieve()) throw new Error(retrieveBlockReason() || "Retrieve must succeed before deploy.");
@@ -4037,6 +4185,12 @@ async function deploySelected({ checkOnly = false } = {}) {
     throw new Error(`Already deployed this package to ${target.label}. Change To, or start a new package.`);
   }
   requireGitShipReady(checkOnly ? "validate" : "deploy");
+  const validation = quick && lastValidateMatches() && canQuickDeploy(state.lastValidate) ? state.lastValidate : null;
+  if (quick && !validation) throw new Error("Quick deploy needs a validation of this exact package that ran Apex tests. Validate again.");
+  if (!checkOnly && !(await confirmProduction(target, `Deploy ${state.stagedFiles.length} file(s) to`))) {
+    setStatus("Deploy canceled. Nothing was sent.");
+    return null;
+  }
   state.shipKind = checkOnly ? "validate" : "deploy";
   state.deployFinished = "running";
   showOutcome({ running: true, operation: checkOnly ? "validate" : "deploy" });
@@ -4044,23 +4198,33 @@ async function deploySelected({ checkOnly = false } = {}) {
   try {
     await persistShipOptions();
     const files = await filesForDeploy();
-    const zipBase64 = await zipFromFiles(files);
-    const options = deployOptions({ checkOnly });
+    const options = quick ? { testLevel: "QuickDeploy", checkOnly: false, runTests: [] } : deployOptions({ checkOnly });
     if (options.runTests.length) log(`Running specified tests: ${options.runTests.join(", ")}`);
     log(`${checkOnly ? "Validating" : "Deploying"} ${files.length} file(s) to ${target.label} (${options.testLevel})…`);
-    const result = await deployMetadata({
+    const connection = {
       instanceUrl: target.instanceUrl,
       sid: target.sid,
-      zipBase64,
-      options,
       apiVersion: apiVersion(),
       onProgress: (m) => log(m)
-    });
+    };
+    const result = quick
+      ? await quickDeployMetadata({ ...connection, validationId: validation.validationId })
+      : await deployMetadata({ ...connection, zipBase64: await zipFromFiles(files), options });
     const operation = checkOnly ? "validate" : "deploy";
     if (checkOnly) {
       state.deployFinished = "";
       state.lastValidate = result.success
-        ? { ok: true, targetKey: orgKey(target), fingerprint: packageFingerprint(), coverageSummary: result.coverageSummary || null }
+        ? {
+            ok: true,
+            targetKey: orgKey(target),
+            fingerprint: packageFingerprint(),
+            files,
+            validationId: result.asyncId,
+            testsCompleted: result.numberTestsCompleted,
+            testErrors: result.numberTestErrors,
+            at: Date.now(),
+            coverageSummary: result.coverageSummary || null
+          }
         : null;
     } else {
       state.deployFinished = result.success ? "success" : "failed";
@@ -4113,6 +4277,8 @@ async function deploySelected({ checkOnly = false } = {}) {
     }
     return result;
   } catch (err) {
+    // Salesforce turned the quick deploy down (expired, or the org changed). A full Deploy still works.
+    if (validation) validation.refused = true;
     state.deployFinished = "failed";
     state.shipKind = "";
     if (err.local) showLocalFailure(err.operation || (checkOnly ? "validate" : "deploy"), err);
@@ -4150,7 +4316,8 @@ async function recordSuccessfulDeploy(target, result, options, existingVersion) 
     await saveLocalVersionStore(store);
   }
   state.versions = store;
-  state.lastSaved = { id: updated.id, fingerprint: stagedFilesFingerprint() };
+  // "Deploy this version" sends saved files, not the package on screen, so it must not claim that package.
+  if (!existingVersion) state.lastSaved = { id: updated.id, fingerprint: stagedFilesFingerprint() };
   renderVersions();
   return updated;
 }
@@ -4228,6 +4395,46 @@ async function saveVersion(options = {}) {
   return record;
 }
 
+/** Puts the version's own ticket and comment in the form. Its id (PROJ-1-v2) is not a ticket. */
+function showVersionTicket(version) {
+  if ($("jira")) $("jira").value = version.jira || "";
+  if ($("comment") && version.comment) $("comment").value = version.comment;
+}
+
+/** "Use on Deploy": the saved files become the package, so Deploy sends exactly this version. */
+async function useVersion(id) {
+  const source = selectedOrg("source-org");
+  if (!source) throw localError("Select a source org in the path bar (From) first.");
+  await loadVersionStore();
+  const version = findVersion(state.versions.versions, id);
+  if (!version) throw new Error(`No saved version found for "${id}".`);
+  const files = await loadVersionFiles(version.id);
+  const manifest = files.find((f) => f.path.toLowerCase() === "package.xml");
+  const listed = manifest ? parsePackageXml(decodeUtf8Base64(manifest.base64)).types : [];
+  const types = listed.length ? listed : normalizePackageTypes(version.components);
+  if (!types.length) throw new Error(`${version.id} has no package.xml, so OrgFlow can't tell what it contains.`);
+  await resetWorkingPackage({ clearTicket: true });
+  setDeployFlow("org");
+  state.packageTypes = types;
+  state.typeChosen = true;
+  state.activeType = types[0].name;
+  state.stagedFiles = files.map((f) => ({ ...f }));
+  state.retrieveOk = true;
+  state.selectionFrozen = true;
+  state.retrieveSnapshot = { sourceKey: orgKey(source), fingerprint: packageFingerprint(), fileCount: files.length };
+  state.lastSaved = { id: version.id, fingerprint: stagedFilesFingerprint() };
+  showVersionTicket(version);
+  if ($("package-xml")) $("package-xml").value = currentXml();
+  await persistPackage();
+  renderPackageUi();
+  renderFileList();
+  applyRetrieveLockUi();
+  goStep(stepIndexById("deploy"), { force: true });
+  updateActionState();
+  log(`Loaded ${version.id} (${files.length} files). Deploy sends these saved files, not what is in the From org now.`);
+  setStatus(`${version.id} is loaded. Check it, then deploy.`, "ok");
+}
+
 async function deployVersion(explicitId) {
   const target = selectedOrg("target-org");
   if (!target) throw new Error("Select a target org. Log into it in Chrome first.");
@@ -4237,9 +4444,9 @@ async function deployVersion(explicitId) {
   if (!wanted) throw new Error("Enter a Jira ticket or version id (for example PROJ-123 or PROJ-123-v2).");
   const version = findVersion(state.versions.versions, wanted);
   if (!version) throw new Error(`No saved version found for "${wanted}". Save it from the source org first.`);
-  if (useGitEnabled() && version.storage !== "local") {
-    requireGitShipReady("deploy");
-  }
+  showVersionTicket(version);
+  // Anything that would stop the history from being written has to stop the deploy, not follow it.
+  requireGitShipReady("deploy");
 
   let files = [];
   if (version.storage === "local" || !useGitEnabled()) {
@@ -4257,6 +4464,10 @@ async function deployVersion(explicitId) {
     if (!files.length) throw new Error(`No files found at ${version.path}.`);
   }
 
+  if (!(await confirmProduction(target, `Deploy saved version ${version.id} (${files.length} files) to`))) {
+    setStatus("Deploy canceled. Nothing was sent.");
+    return null;
+  }
   const zipBase64 = await zipFromFiles(files);
   const options = deployOptions();
   if (options.runTests.length) log(`Running specified tests: ${options.runTests.join(", ")}`);
@@ -4287,7 +4498,9 @@ async function deployVersion(explicitId) {
     if (useGitEnabled()) {
       showOutcome({ ...result, operation: "deploy", gitRecord: { ok: false, error: gitErr.message || String(gitErr) } });
     }
-    throw gitErr;
+    log(`Salesforce accepted ${version.id}, but its history could not be updated: ${gitErr.message || gitErr}`, "error");
+    setStatus(`Deployed ${version.id} → ${target.label}. Do not deploy it again: only the history entry is missing.`, "error");
+    return version;
   }
 }
 
@@ -4544,6 +4757,15 @@ $("btn-save").addEventListener("click", () => run(saveVersion));
 $("btn-deploy").addEventListener("click", () => run(() => deployVersion()));
 $("btn-validate-selected")?.addEventListener("click", () => run(() => deploySelected({ checkOnly: true })));
 $("btn-deploy-selected").addEventListener("click", () => run(() => deploySelected({ checkOnly: false })));
+$("btn-quick-deploy")?.addEventListener("click", () => run(() => deploySelected({ quick: true })));
+$("btn-target-compare")?.addEventListener("click", () => run(runTargetCompare));
+$("btn-target-backup")?.addEventListener("click", () => run(downloadTargetBackup));
+$("target-compare-files")?.addEventListener("click", (event) => {
+  const btn = event.target.closest("[data-target-file]");
+  if (!btn || !state.targetCompare) return;
+  state.targetCompare.active = btn.dataset.targetFile;
+  renderTargetCompare();
+});
 $("btn-download-zip")?.addEventListener("click", () => run(downloadStagedPackage));
 $("btn-download-zip-confirm")?.addEventListener("click", () => run(downloadStagedPackage));
 $("btn-preflight")?.addEventListener("click", () => refreshToOrgPreflight({ force: true }));
@@ -4713,8 +4935,7 @@ $("version-list").addEventListener("click", (event) => {
     $("version-revert-card")?.scrollIntoView({ block: "nearest" });
   }
   if (useId) {
-    $("jira").value = useId;
-    goStep(stepIndexById("deploy"), { force: true });
+    run(() => useVersion(useId));
   }
   if (deployId) {
     if (useGitEnabled() && !gitCommitMessage()) {
@@ -4722,7 +4943,6 @@ $("version-list").addEventListener("click", (event) => {
       $("comment")?.focus();
       return;
     }
-    $("jira").value = deployId;
     goStep(stepIndexById("deploy"), { force: true });
     run(() => deployVersion(deployId));
   }

@@ -63,7 +63,18 @@ export async function discoverOrgsFromCookies() {
       }
     })
   );
-  return orgs.sort((a, b) => a.label.localeCompare(b.label));
+  return distinguishOrgs(orgs).sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/** Orgs that share a name, as new Developer orgs do, also show their domain. */
+export function distinguishOrgs(orgs) {
+  const names = orgs.map((org) => String(org.name || "").trim().toLowerCase());
+  return orgs.map((org, i) => {
+    const domain = String(org.instanceUrl || "").replace(/^https?:\/\//, "").split(".")[0];
+    const sharedName = names.indexOf(names[i]) !== names.lastIndexOf(names[i]);
+    if (!sharedName || !domain) return org;
+    return { ...org, domain, sharedName, label: `${org.name} · ${domain}${org.isSandbox ? " (sandbox)" : " (prod)"}` };
+  });
 }
 
 /** Salesforce version catalog: GET /services/data/ (no version in the path). */

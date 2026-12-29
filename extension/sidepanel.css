@@ -1526,3 +1526,22 @@ body[data-layout="workbench"] .outcome-panel {
   border-top: 0;
   border-left: 1px solid #333;
 }
+
+.prod-confirm {
+  width: min(440px, calc(100vw - 32px));
+  padding: 18px;
+  border: 1px solid #8f3b3b;
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+.prod-confirm::backdrop { background: rgba(5, 7, 11, 0.7); }
+.prod-confirm form { display: flex; flex-direction: column; gap: 12px; }
+.prod-confirm h2 { margin: 0; color: var(--text); font-size: 17px; overflow-wrap: anywhere; }
+.prod-confirm p { margin: 0; overflow-wrap: anywhere; }
+.prod-confirm-kicker { color: #f0a0a0; font-weight: 700; font-size: 12px; }
+.prod-confirm-notes { margin: 0; padding-left: 18px; color: var(--orange-2); font-size: 12px; }
+.prod-confirm-notes:empty { display: none; }
+.prod-confirm-go { background: #a83a3a; color: #fff; border: 1px solid #a83a3a; }
+.prod-confirm-go:disabled { opacity: 0.45; }

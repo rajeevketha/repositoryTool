@@ -4,6 +4,8 @@ import {
   checkRetrieveBody,
   deployBody,
   checkDeployBody,
+  quickDeployBody,
+  parseQuickDeployId,
   parseAsyncId,
   parseRetrieveResult,
   parseDeployResult,
@@ -82,6 +84,19 @@ export async function deployMetadata({ instanceUrl, sid, zipBase64, options = {}
   const startXml = await soapCall(instanceUrl, sid, "deploy", deployBody(zipBase64, options), apiVersion);
   const asyncId = parseAsyncId(startXml);
   if (!asyncId) throw new Error(soapFault(startXml) || "Deploy did not return an async id");
+  return pollDeploy({ instanceUrl, sid, asyncId, apiVersion, onProgress, timeoutMs });
+}
+
+/** Deploys a package Salesforce already validated, without running the Apex tests again. */
+export async function quickDeployMetadata({ instanceUrl, sid, validationId, apiVersion = API_VERSION, onProgress, timeoutMs = 15 * 60 * 1000 }) {
+  onProgress?.("Submitting quick deploy request…");
+  const startXml = await soapCall(instanceUrl, sid, "deployRecentValidation", quickDeployBody(validationId), apiVersion);
+  const asyncId = parseQuickDeployId(startXml);
+  if (!asyncId) throw new Error(soapFault(startXml) || "Quick deploy did not return an async id");
+  return pollDeploy({ instanceUrl, sid, asyncId, apiVersion, onProgress, timeoutMs });
+}
+
+async function pollDeploy({ instanceUrl, sid, asyncId, apiVersion, onProgress, timeoutMs }) {
   onProgress?.(`Deploy queued (${asyncId.slice(0, 8)}…)`);
 
   const started = Date.now();
@@ -91,7 +106,7 @@ export async function deployMetadata({ instanceUrl, sid, zipBase64, options = {}
     const result = parseDeployResult(xml);
     onProgress?.(`Deploy ${result.status || "running"}…`);
     if (!result.done) continue;
-    return result;
+    return { ...result, asyncId };
   }
   throw new Error("Deploy timed out");
 }

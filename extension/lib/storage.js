@@ -36,7 +36,6 @@ const DEFAULTS = {
   },
   gitHost: { ...DEFAULT_GIT_HOST },
   metadataTypes: DEFAULT_METADATA_TYPES,
-  savedOrgs: [],
   lastSourceOrgId: "",
   lastTargetOrgId: "",
   testLevel: "NoTestRun",
@@ -81,6 +80,15 @@ export async function loadSettings() {
   return mergeSettings(stored.settings);
 }
 
+/** Rewrites settings saved by older versions so no Salesforce session id stays on disk. */
+export async function purgeStoredSessions() {
+  const stored = await chrome.storage.local.get("settings");
+  if (!stored.settings || !("savedOrgs" in stored.settings)) return false;
+  const { savedOrgs: _dropped, ...settings } = stored.settings;
+  await chrome.storage.local.set({ settings });
+  return true;
+}
+
 export async function saveSettings(partial) {
   const current = await loadSettings();
   const next = mergeSettings({
@@ -93,7 +101,9 @@ export async function saveSettings(partial) {
   return next;
 }
 
-export function mergeSettings(input = {}) {
+export function mergeSettings(raw = {}) {
+  // Older versions kept orgs here together with their Salesforce session ids. Never carry them over.
+  const { savedOrgs: _dropped, ...input } = raw || {};
   const github = { ...DEFAULTS.github, ...(input.github || {}) };
   let gitHost = { ...DEFAULT_GIT_HOST, ...(input.gitHost || {}) };
   if (!input.gitHost && (github.token || github.owner || github.repo)) {
@@ -120,7 +130,6 @@ export function mergeSettings(input = {}) {
     metadataTypes: Array.isArray(input.metadataTypes) && input.metadataTypes.length
       ? input.metadataTypes
       : DEFAULT_METADATA_TYPES,
-    savedOrgs: Array.isArray(input.savedOrgs) ? input.savedOrgs : [],
     packageTypes: Array.isArray(input.packageTypes) ? input.packageTypes : [],
     specifiedTests: Array.isArray(input.specifiedTests) ? input.specifiedTests : [],
     useGit: input.useGit === true,
